@@ -279,6 +279,8 @@ const Expenses = () => {
       status: String(status).trim(),
 
       notes: String(notes).trim(),
+      source: "admin",
+      panel: "admin",
     };
 
     console.log(

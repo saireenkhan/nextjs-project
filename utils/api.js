@@ -1,8 +1,6 @@
-export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL ||
-  (process.env.NODE_ENV === 'production'
-    ? '/api'
-    : '/api');
+export const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_URL || '/api'
+).replace(/\/+$/, '');
 
 // ==================== AUTH HELPERS ====================
 
@@ -31,85 +29,183 @@ const clearAuthData = () => {
   }
 };
 
+// ==================== BANK & CASH API ====================
+
+// Fetch all Admin transactions
+export const fetchBankCash = async () => {
+  try {
+    const result = await authorizedRequest(
+      '/bank-cash/admin'
+    );
+
+    if (Array.isArray(result)) {
+      return result;
+    }
+
+    if (Array.isArray(result?.data)) {
+      return result.data;
+    }
+
+    throw new Error(
+      'Invalid Bank & Cash response format.'
+    );
+
+  } catch (error) {
+    console.error(
+      'Failed to fetch Bank & Cash records:',
+      error
+    );
+
+    throw error;
+  }
+};
+
+
+// Create Admin transaction
+export const createBankCash = async (payload) => {
+  try {
+    const transactionData = {
+      ...payload,
+    };
+
+    // Ownership and source are controlled by backend
+    delete transactionData.user;
+    delete transactionData.source;
+
+    return await authorizedRequest(
+      '/bank-cash/admin',
+      {
+        method: 'POST',
+        body: JSON.stringify(transactionData),
+      }
+    );
+
+  } catch (error) {
+    console.error(
+      'Failed to create Admin transaction:',
+      error
+    );
+
+    return {
+      success: false,
+      error: error.message,
+    };
+  }
+};
+
+
+// ==================== ACCOUNTS BANK & CASH API ====================
+
+// Fetch Accounts transactions
+export const fetchAccountsBankCash = async () => {
+  try {
+    const result = await authorizedRequest(
+      '/bank-cash/accounts'
+    );
+
+    if (Array.isArray(result)) {
+      return result;
+    }
+
+    if (Array.isArray(result?.data)) {
+      return result.data;
+    }
+
+    throw new Error(
+      'Invalid Accounts transaction response.'
+    );
+
+  } catch (error) {
+    console.error(
+      'Failed to fetch Accounts transactions:',
+      error
+    );
+
+    throw error;
+  }
+};
+
+
+// Create Accounts transaction
+export const createAccountsBankCash = async (payload) => {
+  try {
+    const transactionData = {
+      ...payload,
+    };
+
+    delete transactionData.user;
+    delete transactionData.source;
+
+    return await authorizedRequest(
+      '/bank-cash/accounts',
+      {
+        method: 'POST',
+        body: JSON.stringify(transactionData),
+      }
+    );
+
+  } catch (error) {
+    console.error(
+      'Failed to create Accounts transaction:',
+      error
+    );
+
+    return {
+      success: false,
+      error: error.message,
+    };
+  }
+};
+
 // ==================== AUTHORIZED REQUEST ====================
 
 // Helper for authorized requests
 export const authorizedRequest = async (url, options = {}) => {
   const token = getAuthToken();
-
+  const endpoint = url.startsWith('/') ? url : `/${url}`;
+  const requestURL = `${API_BASE_URL}${endpoint}`;
+  const method = (options.method || 'GET').toUpperCase();
   const headers = {
     'Content-Type': 'application/json',
     ...options.headers,
   };
 
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
+  if (token) headers.Authorization = `Bearer ${token}`;
 
   try {
-    const response = await fetch(`${API_BASE_URL}${url}`, {
+    console.log('[API REQUEST]', method, requestURL);
+    const response = await fetch(requestURL, {
       ...options,
       headers,
+      cache: 'no-store',
     });
+    const contentType = response.headers.get('content-type') || '';
+    const data = contentType.includes('application/json')
+      ? await response.json()
+      : await response.text();
 
-    // Handle different response types
-    const contentType =
-      response.headers.get('content-type') || '';
-
-    let data;
-
-    if (contentType.includes('application/json')) {
-      data = await response.json();
-    } else {
-      data = await response.text();
-    }
-
-    // ==================== UNAUTHORIZED ====================
+    console.log('[API RESPONSE]', method, requestURL, response.status);
 
     if (response.status === 401) {
       clearAuthData();
-
-      if (typeof window !== 'undefined') {
-        window.location.href = '/';
-      }
-
-      throw new Error(
-        'Session expired. Please login again.'
-      );
+      if (typeof window !== 'undefined') window.location.href = '/';
+      throw new Error('Session expired. Please login again.');
     }
-
-    // ==================== FORBIDDEN ====================
-
     if (response.status === 403) {
-      throw new Error(
-        data?.error ||
-          'You do not have permission to perform this action.'
-      );
+      throw new Error(data?.error || 'You do not have permission to perform this action.');
     }
-
-    // ==================== NOT FOUND ====================
-
     if (response.status === 404) {
-      throw new Error(
-        data?.error ||
-          `Route not found: ${url}`
-      );
+      throw new Error(`Route not found: ${method} ${requestURL}${data?.error ? ` - ${data.error}` : ''}`);
     }
-
-    // ==================== OTHER ERRORS ====================
-
     if (!response.ok) {
-      throw new Error(
-        data?.error ||
-          data ||
-          'Request failed'
-      );
+      throw new Error(data?.error || data?.message || `Request failed (${response.status}): ${method} ${requestURL}`);
     }
-
+    if (contentType.includes('text/html')) {
+      throw new Error(`API returned HTML instead of JSON: ${method} ${requestURL}`);
+    }
     return data;
-
   } catch (error) {
-    console.error('API request error:', error);
+    console.error('[API ERROR]', method, requestURL, error.message);
     throw error;
   }
 };
@@ -270,44 +366,51 @@ export const createDonation = async (
 
 export const fetchExpenses = async () => {
   try {
-    const result =
-      await authorizedRequest(
-        '/expenses/admin'
-      );
+    const result = await authorizedRequest('/expenses');
 
-    return result.success
-      ? result.data
-      : [];
+    if (Array.isArray(result)) {
+      return result;
+    }
 
-  } catch (error) {
-    console.error(
-      'Failed to fetch expenses:',
-      error
-    );
+    if (Array.isArray(result?.data)) {
+      return result.data;
+    }
+
+    if (Array.isArray(result?.expenses)) {
+      return result.expenses;
+    }
 
     return [];
+
+  } catch (error) {
+    console.error('Failed to fetch expenses:', error);
+    throw error;
   }
 };
 
-export const createExpense = async (
-  expenseData
-) => {
+export const createExpense = async (expenseData) => {
   try {
-    return await authorizedRequest(
-      '/expenses/admin',
-      {
-        method: 'POST',
-        body: JSON.stringify(
-          expenseData
-        ),
-      }
-    );
+    const payload = {
+      ...expenseData,
+      source: expenseData.source,
+      panel: expenseData.panel,
+    };
+
+    if (!payload.source) {
+      throw new Error('Expense source is required.');
+    }
+
+    if (!payload.panel) {
+      throw new Error('Expense panel is required.');
+    }
+
+    return await authorizedRequest('/expenses', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
 
   } catch (error) {
-    console.error(
-      'Failed to create expense:',
-      error
-    );
+    console.error('Failed to create expense:', error);
 
     return {
       success: false,
@@ -318,44 +421,46 @@ export const createExpense = async (
 
 // ==================== FUNDS API ====================
 
+// Fetch existing fund records
 export const fetchFunds = async () => {
   try {
-    const result =
-      await authorizedRequest(
-        '/funds/admin'
-      );
+    const result = await authorizedRequest('/funds/admin');
 
-    return result.success
-      ? result.data
-      : [];
+    if (Array.isArray(result)) {
+      return result;
+    }
 
-  } catch (error) {
-    console.error(
-      'Error fetching funds:',
-      error
-    );
+    if (Array.isArray(result?.data)) {
+      return result.data;
+    }
+
+    if (Array.isArray(result?.funds)) {
+      return result.funds;
+    }
 
     return [];
+
+  } catch (error) {
+    console.error('Error fetching funds:', error);
+    throw error;
   }
 };
 
-export const createFund = async (
-  payload
-) => {
+// Create new fund
+export const createFund = async (payload) => {
   try {
-    return await authorizedRequest(
-      '/funds/admin',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
-    );
+    const fundData = {
+      ...payload,
+      source: payload.source || 'admin',
+    };
+
+    return await authorizedRequest('/funds', {
+      method: 'POST',
+      body: JSON.stringify(fundData),
+    });
 
   } catch (error) {
-    console.error(
-      'Error creating fund:',
-      error
-    );
+    console.error('Error creating fund:', error);
 
     return {
       success: false,
@@ -363,6 +468,7 @@ export const createFund = async (
     };
   }
 };
+
 
 // ==================== STAFF API ====================
 
@@ -410,188 +516,232 @@ export const createStaff = async (
   }
 };
 
+
 // ==================== EVENTS/KHATEEB API ====================
 
-export const fetchEventsKhateeb =
-  async () => {
-    try {
-      const result =
-        await authorizedRequest(
-          '/events-khateeb'
-        );
+export const fetchEventsKhateeb = async () => {
+  try {
+    const result = await authorizedRequest('/events-khateeb');
 
-      return result.success
-        ? result.data
-        : [];
-
-    } catch (error) {
-      console.error(
-        'Failed to fetch events/khateeb:',
-        error
-      );
-
-      return [];
+    if (Array.isArray(result)) {
+      return result;
     }
-  };
 
-export const createEventKhateeb =
-  async (payload) => {
-    try {
-      return await authorizedRequest(
-        '/events-khateeb',
-        {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }
-      );
+    return Array.isArray(result?.data) ? result.data : [];
 
-    } catch (error) {
-      console.error(
-        'Failed to create event/khateeb:',
-        error
-      );
+  } catch (error) {
+    console.error('Failed to fetch events/khateeb:', error);
+    throw error;
+  }
+};
 
-      return {
-        success: false,
-        error: error.message,
-      };
+export const createEventKhateeb = async (payload) => {
+  try {
+    // Convert Yes/No values into actual Booleans
+    const toBoolean = (value) => {
+      if (typeof value === 'boolean') return value;
+
+      const normalized = String(value ?? '')
+        .trim()
+        .toLowerCase();
+
+      if (['yes', 'true', '1'].includes(normalized)) {
+        return true;
+      }
+
+      if (['no', 'false', '0'].includes(normalized)) {
+        return false;
+      }
+
+      throw new Error('Please select a valid Yes or No option.');
+    };
+
+    const eventData = {
+      ...payload,
+
+      needKhateeb: toBoolean(
+        payload.needKhateeb ??
+        payload['Need Khateeb']
+      ),
+
+      needQariTaraweeh: toBoolean(
+        payload.needQariTaraweeh ??
+        payload['Need Qari Taraweeh']
+      ),
+
+      date:
+        payload.date ||
+        payload.eventDate ||
+        payload['Event Date'] ||
+        payload['Date'] ||
+        payload['*Date'],
+
+      time:
+        payload.time ||
+        payload.eventTime ||
+        payload['Event Time'] ||
+        payload['Time'] ||
+        payload['*Time'],
+    };
+
+    if (!eventData.date) {
+      throw new Error('Event date is required.');
     }
-  };
 
-// ==================== BANK & CASH API ====================
-
-export const fetchBankCash =
-  async () => {
-    try {
-      const result =
-        await authorizedRequest(
-          '/bank-cash/admin'
-        );
-
-      return result.success
-        ? result.data
-        : [];
-
-    } catch (error) {
-      console.error(
-        'Failed to fetch bank & cash data:',
-        error
-      );
-
-      return [];
+    if (!eventData.time) {
+      throw new Error('Event time is required.');
     }
-  };
 
-export const createBankCash =
-  async (payload) => {
-    try {
-      return await authorizedRequest(
-        '/bank-cash/admin',
-        {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }
-      );
+    return await authorizedRequest('/events-khateeb', {
+      method: 'POST',
+      body: JSON.stringify(eventData),
+    });
 
-    } catch (error) {
-      console.error(
-        'Failed to create bank/cash record:',
-        error
-      );
+  } catch (error) {
+    console.error('Failed to create event/khateeb:', error);
 
-      return {
-        success: false,
-        error: error.message,
-      };
-    }
-  };
+    return {
+      success: false,
+      error: error.message,
+    };
+  }
+};
+
 
 // ==================== REPORTS API ====================
 
 export const fetchReports = async () => {
+  const result = await authorizedRequest('/reports');
+  if (Array.isArray(result)) return result;
+  if (Array.isArray(result?.data)) return result.data;
+  if (Array.isArray(result?.reports)) return result.reports;
+  throw new Error(result?.error || 'Invalid reports response format.');
+};
+
+export const createReport = async (payload) => {
   try {
-    const result =
-      await authorizedRequest('/reports');
-
-    return result;
-
+    return await authorizedRequest('/reports', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   } catch (error) {
-    console.error(
-      'Error fetching reports:',
-      error
-    );
-
-    return [];
+    console.error('Error creating report:', error);
+    return { success: false, error: error.message };
   }
 };
 
-export const createReport = async (
-  payload
-) => {
-  try {
-    return await authorizedRequest(
-      '/reports',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
-    );
-
-  } catch (error) {
-    console.error(
-      'Error creating report:',
-      error
-    );
-
-    return {
-      success: false,
-      error: error.message,
-    };
-  }
-};
 
 // ==================== VOTERS API ====================
 
+// Fetch all voters from Admin Panel
 export const fetchVoters = async () => {
   try {
-    const result =
-      await authorizedRequest(
-        '/voters/admin'
-      );
+    const result = await authorizedRequest('/voters/admin');
 
     if (Array.isArray(result)) {
       return result;
     }
 
-    return result.success
-      ? result.data
-      : [];
+    if (Array.isArray(result?.data)) {
+      return result.data;
+    }
+
+    if (Array.isArray(result?.voters)) {
+      return result.voters;
+    }
+
+    throw new Error('Invalid voters response format.');
 
   } catch (error) {
-    console.error(
-      'Error fetching voters:',
-      error
-    );
-
-    return [];
+    console.error('Error fetching voters:', error);
+    throw error;
   }
 };
 
-export const createVoter = async (
-  payload
-) => {
+
+// Create new voter from Admin Panel
+export const createVoter = async (payload) => {
   try {
+    const voterData = {
+      ...payload,
+
+      // Required by Voter model
+      source: 'admin',
+    };
+
+    return await authorizedRequest('/voters/admin', {
+      method: 'POST',
+      body: JSON.stringify(voterData),
+    });
+
+  } catch (error) {
+    console.error('Error creating voter:', error);
+
+    return {
+      success: false,
+      error: error.message,
+    };
+  }
+};
+
+
+// ==================== ELECTIONS API ====================
+
+// Fetch all Admin elections
+export const fetchAdminElections = async () => {
+  try {
+    const result = await authorizedRequest(
+      '/elections/admin'
+    );
+
+    if (Array.isArray(result)) {
+      return result;
+    }
+
+    if (Array.isArray(result?.data)) {
+      return result.data;
+    }
+
+    throw new Error('Invalid elections response.');
+
+  } catch (error) {
+    console.error(
+      'Error fetching elections:',
+      error
+    );
+
+    throw error;
+  }
+};
+
+
+// Create Admin Election
+export const createElection = async (payload) => {
+  try {
+    const electionData = {
+      ...payload,
+      title: payload.title || payload.electionTitle,
+      type: payload.type || payload.electionType,
+    };
+
+    // Backend controls ownership and source
+    delete electionData.user;
+    delete electionData.source;
+
+    delete electionData.electionTitle;
+    delete electionData.electionType;
+
     return await authorizedRequest(
-      '/voters/admin',
+      '/elections/admin',
       {
         method: 'POST',
-        body: JSON.stringify(payload),
+        body: JSON.stringify(electionData),
       }
     );
 
   } catch (error) {
     console.error(
-      'Error creating voter:',
+      'Error creating election:',
       error
     );
 
@@ -602,154 +752,138 @@ export const createVoter = async (
   }
 };
 
-// ==================== ELECTIONS API ====================
 
-export const fetchAdminElections =
-  async () => {
-    try {
-      const result =
-        await authorizedRequest(
-          '/elections/admin'
-        );
+// Compatibility with existing Admin pages
+export const createAdminElection = createElection;
 
-      if (Array.isArray(result)) {
-        return result;
+
+// ==================== COMMITTEE ELECTIONS API ====================
+
+export const fetchCommitteeElections = async () => {
+  const result = await authorizedRequest(
+    '/elections/committee'
+  );
+
+  if (Array.isArray(result)) {
+    return result;
+  }
+
+  if (Array.isArray(result?.data)) {
+    return result.data;
+  }
+
+  throw new Error('Invalid committee elections response.');
+};
+
+
+export const createCommitteeElection = async (payload) => {
+  try {
+    const electionData = {
+      ...payload,
+      title: payload.title || payload.electionTitle,
+      type: payload.type || payload.electionType,
+    };
+
+    delete electionData.user;
+    delete electionData.source;
+    delete electionData.electionTitle;
+    delete electionData.electionType;
+
+    return await authorizedRequest(
+      '/elections/committee',
+      {
+        method: 'POST',
+        body: JSON.stringify(electionData),
       }
+    );
 
-      return result.success
-        ? result.data
-        : [];
+  } catch (error) {
+    return {
+      success: false,
+      error: error.message,
+    };
+  }
+};
 
-    } catch (error) {
-      console.error(
-        'Error fetching admin elections:',
-        error
-      );
-
-      return [];
-    }
-  };
-
-export const createElection =
-  async (payload) => {
-    try {
-      return await authorizedRequest(
-        '/elections/admin',
-        {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }
-      );
-
-    } catch (error) {
-      console.error(
-        'Error creating election:',
-        error
-      );
-
-      return {
-        success: false,
-        error: error.message,
-      };
-    }
-  };
 
 // ==================== CANDIDATES API ====================
 
-export const fetchCandidates =
-  async () => {
-    try {
-      const result =
-        await authorizedRequest(
-          '/candidates/admin'
-        );
-
-      if (Array.isArray(result)) {
-        return result;
-      }
-
-      return result.success
-        ? result.data
-        : [];
-
-    } catch (error) {
-      console.error(
-        'Error fetching candidates:',
-        error
-      );
-
-      return [];
-    }
-  };
-
-export const createCandidate =
-  async (payload) => {
-    try {
-      return await authorizedRequest(
-        '/candidates/admin',
-        {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }
-      );
-
-    } catch (error) {
-      console.error(
-        'Error creating candidate:',
-        error
-      );
-
-      return {
-        success: false,
-        error: error.message,
-      };
-    }
-  };
-
-// ==================== RATINGS API ====================
-
-export const fetchRatings = async () => {
+// Fetch all candidates
+export const fetchCandidates = async () => {
   try {
-    const result =
-      await authorizedRequest(
-        '/ratings'
-      );
+    const result = await authorizedRequest('/candidates/admin');
 
     if (Array.isArray(result)) {
       return result;
     }
 
-    return result.success
-      ? result.data
-      : [];
+    if (Array.isArray(result?.data)) {
+      return result.data;
+    }
+
+    if (Array.isArray(result?.candidates)) {
+      return result.candidates;
+    }
+
+    throw new Error('Invalid candidates response format.');
 
   } catch (error) {
-    console.error(
-      'Error fetching ratings:',
-      error
-    );
-
-    return [];
+    console.error('Error fetching candidates:', error);
+    throw error;
   }
 };
 
-export const createRating = async (
-  payload
-) => {
+
+// Create new candidate
+export const createCandidate = async (payload) => {
   try {
+    // Convert percentage string into number
+    const rawPercentage = String(
+      payload.votePercentage ?? 0
+    ).trim().replace(/%$/, '').trim();
+
+    const votePercentage = Number(rawPercentage);
+
+    // Convert total votes into number
+    const totalVotes = Number(payload.totalVotes ?? 0);
+
+    // Validate vote percentage
+    if (
+      !Number.isFinite(votePercentage) ||
+      votePercentage < 0 ||
+      votePercentage > 100
+    ) {
+      throw new Error(
+        'Vote percentage must be between 0 and 100.'
+      );
+    }
+
+    // Validate total votes
+    if (
+      !Number.isInteger(totalVotes) ||
+      totalVotes < 0
+    ) {
+      throw new Error(
+        'Total votes must be a non-negative whole number.'
+      );
+    }
+
+    const candidateData = {
+      ...payload,
+      totalVotes,
+      votePercentage,
+    };
+
     return await authorizedRequest(
-      '/ratings',
+      '/candidates/admin',
       {
         method: 'POST',
-        body: JSON.stringify(payload),
+        body: JSON.stringify(candidateData),
       }
     );
 
   } catch (error) {
-    console.error(
-      'Error creating rating:',
-      error
-    );
+    console.error('Error creating candidate:', error);
 
     return {
       success: false,
@@ -1225,3 +1359,49 @@ export const createServiceRequest =
       };
     }
   };
+  
+// ==================== RATINGS API ====================
+
+// Fetch all ratings
+export const fetchRatings = async () => {
+  try {
+    const result = await authorizedRequest('/ratings');
+
+    if (Array.isArray(result)) {
+      return result;
+    }
+
+    if (Array.isArray(result?.data)) {
+      return result.data;
+    }
+
+    if (Array.isArray(result?.ratings)) {
+      return result.ratings;
+    }
+
+    throw new Error('Invalid ratings response format.');
+
+  } catch (error) {
+    console.error('Error fetching ratings:', error);
+    throw error;
+  }
+};
+
+
+// Create new rating
+export const createRating = async (payload) => {
+  try {
+    return await authorizedRequest('/ratings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+
+  } catch (error) {
+    console.error('Error creating rating:', error);
+
+    return {
+      success: false,
+      error: error.message,
+    };
+  }
+};

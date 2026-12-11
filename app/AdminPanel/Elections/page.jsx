@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { FileText, Search, Plus } from "lucide-react";
 
 import Sidebar2 from "@/components/Sidebar";
@@ -14,7 +14,8 @@ import { ElectionsFormSchema } from "@/Data/Data";
 
 import {
   fetchAdminElections,
-  createAdminElection,
+  createElection,
+  API_BASE_URL,
 } from "@/utils/api";
 
 import "../../css/Pages.css";
@@ -25,6 +26,10 @@ const Elections = () => {
   const [electionsList, setElectionsList] = useState([]);
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [exporting, setExporting] = useState(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
 
@@ -44,119 +49,106 @@ const Elections = () => {
 
 
   const loadElections = async () => {
-
     setLoading(true);
-
-    const data = await fetchAdminElections();
-
-    setElectionsList(
-      Array.isArray(data) ? data : []
-    );
-
-    setLoading(false);
-  };
-
-
-  // =====================================================
-  // CREATE ADMIN ELECTION
-  // =====================================================
-
-  const handleAddElection = async (formData) => {
-
-    console.log(
-      "Raw Admin Election Form Data:",
-      formData
-    );
-
-
-    const payload = {
-
-      electionId:
-        formData?.electionId ||
-        formData?.["Election ID"] ||
-        `ELEC-${Math.floor(
-          1000 + Math.random() * 9000
-        )}`,
-
-      electionTitle:
-        formData?.electionTitle ||
-        formData?.["Election Title"] ||
-        "Untitled Election",
-
-      electionType:
-        formData?.electionType ||
-        formData?.["Election Type"] ||
-        "General",
-
-      voteType:
-        formData?.voteType ||
-        formData?.["Vote Type"] ||
-        "Single Choice",
-
-      status:
-        formData?.status ||
-        formData?.["Status"] ||
-        "Upcoming",
-
-      resultVisibility:
-        formData?.resultVisibility ||
-        formData?.["Result Visibility"] ||
-        "Public",
-
-      startTime:
-        formData?.startTime ||
-        formData?.["Start Time"] ||
-        new Date().toISOString(),
-
-      endTime:
-        formData?.endTime ||
-        formData?.["End Time"] ||
-        new Date().toISOString(),
-    };
-
-
-    console.log(
-      "Admin Election Payload:",
-      payload
-    );
-
-
-    const result =
-      await createAdminElection(payload);
-
-
-    if (result?.success) {
-
-      alert(
-        "Election created successfully!"
-      );
-
-      setIsModalOpen(false);
-
-      loadElections();
-
-    } else {
-
-      alert(
-        "Error saving election: " +
-        (result?.error || "Unknown error")
-      );
+    setLoadError("");
+    try {
+      const result = await fetchAdminElections();
+      const data = Array.isArray(result) ? result : result?.data;
+      if (!Array.isArray(data)) throw new Error("Invalid elections response.");
+      setElectionsList(data);
+    } catch (error) {
+      setLoadError(error.message);
+    } finally {
+      setLoading(false);
     }
   };
 
-
-  // =====================================================
-  // VIEW PDF
-  // =====================================================
-
-  const handleViewPdf = (id) => {
-
-    window.open(
-      `/api/elections/${id}/pdf`,
-      "_blank"
-    );
+  const getValue = (data, ...keys) => {
+    const normalize = (key) => String(key).toLowerCase().replace(/[^a-z0-9]/g, "");
+    for (const key of keys) {
+      const entry = Object.entries(data || {}).find(([name, value]) =>
+        normalize(name) === normalize(key) && value != null && String(value).trim() !== ""
+      );
+      if (entry) return String(entry[1]).trim();
+    }
+    return "";
   };
 
+  const readDateTime = (data, side) => {
+    const time = getValue(data, `${side}Time`, `${side} Date Time`, `${side} Date and Time`, `${side}DateTime`);
+    const date = getValue(data, `${side}Date`, `${side} Date`);
+    // Separate date/time controls, or a single datetime value.
+    const raw = /^\d{2}:\d{2}(:\d{2})?$/.test(time) && date ? `${date}T${time}` : time;
+    if (!raw || !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(raw)) {
+      throw new Error(`Please enter both the ${side} date and time.`);
+    }
+    const parsed = new Date(raw);
+    if (!Number.isFinite(parsed.getTime())) throw new Error(`Invalid ${side} date/time.`);
+    return parsed;
+  };
+
+  const handleAddElection = async (formData) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const start = readDateTime(formData, "Start");
+      const end = readDateTime(formData, "End");
+      if (end <= start) throw new Error("End time must be after start time.");
+      const payload = {
+        electionId: getValue(formData, "Election ID") || `ELEC-${crypto.randomUUID()}`,
+        title: getValue(formData, "title", "Election Title"),
+        type: getValue(formData, "type", "Election Type"),
+        voteType: getValue(formData, "Vote Type"),
+        status: getValue(formData, "Status") || "Upcoming",
+        resultVisibility: getValue(formData, "Result Visibility") || "Public",
+        startTime: start.toISOString(),
+        endTime: end.toISOString(),
+      };
+      if (!payload.title || !payload.type || !payload.voteType) {
+        throw new Error("Election title, type and vote type are required.");
+      }
+      const result = await createElection(payload);
+      if (!result?.success) throw new Error(result?.error || "Unable to create election.");
+      setIsModalOpen(false);
+      await loadElections();
+      alert("Election created successfully!");
+    } catch (error) {
+      alert("Error saving election: " + error.message);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const handleViewPdf = async (id) => {
+    if (exporting || !id) return;
+    setExporting(id);
+    try {
+      const token = localStorage.getItem("authToken");
+      if (!token) throw new Error("Please login again.");
+      const response = await fetch(`${API_BASE_URL}/elections/${encodeURIComponent(id)}/pdf`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/pdf" },
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error(`PDF export failed (${response.status}).`);
+      if (!(response.headers.get("content-type") || "").includes("application/pdf")) throw new Error("Server did not return a PDF.");
+      const blob = await response.blob();
+      if (await blob.slice(0, 5).text() !== "%PDF-") throw new Error("Invalid PDF file.");
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `Election-${id}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (error) {
+      alert("Error exporting election: " + error.message);
+    } finally {
+      setExporting(null);
+    }
+  };
 
   // =====================================================
   // SEARCH + FILTER
@@ -172,7 +164,7 @@ const Elections = () => {
       const matchesSearch =
         !query ||
 
-        item.electionTitle
+        (item.title || item.electionTitle)
           ?.toLowerCase()
           .includes(query) ||
 
@@ -180,7 +172,7 @@ const Elections = () => {
           ?.toLowerCase()
           .includes(query) ||
 
-        item.electionType
+        (item.type || item.electionType)
           ?.toLowerCase()
           .includes(query);
 
@@ -231,7 +223,7 @@ const Elections = () => {
                <PageHeader title="Election Management" />
              </div>
            
-             <button className="btn-add-staff">
+             <button type="button" className="btn-add-staff" onClick={() => setIsModalOpen(true)} disabled={saving}>
                <Plus size={18} />
               Create Election
              </button>
@@ -322,6 +314,7 @@ const Elections = () => {
 
           {/* ================= TABLE ================= */}
 
+          {loadError && <div role="alert">Unable to load elections: {loadError} <button type="button" onClick={loadElections}>Retry</button></div>}
           <DataTable
             headers={[
               "#",
@@ -363,7 +356,7 @@ const Elections = () => {
                     padding: "20px",
                   }}
                 >
-                  No election records found.
+                  {loadError ? "Unable to load election records." : "No election records found."}
                 </td>
 
               </tr>
@@ -393,12 +386,12 @@ const Elections = () => {
 
 
                     <td>
-                      {item.electionTitle}
+                      {item.title || item.electionTitle || "—"}
                     </td>
 
 
                     <td>
-                      {item.electionType}
+                      {item.type || item.electionType || "—"}
                     </td>
 
 
@@ -509,6 +502,7 @@ const Elections = () => {
 
                       <button
                         type="button"
+                        disabled={Boolean(exporting)}
                         onClick={() =>
                           handleViewPdf(
                             item._id
@@ -542,7 +536,7 @@ const Elections = () => {
                           size={14}
                         />
 
-                        View
+                        {exporting === item._id ? "Exporting..." : "View"}
 
                       </button>
 
@@ -568,11 +562,12 @@ const Elections = () => {
           isModalOpen
         }
         onClose={() =>
-          setIsModalOpen(false)
+          !savingRef.current && setIsModalOpen(false)
         }
         title="Create New Election"
       >
 
+        {saving && <div role="status">Saving election...</div>}
         <AddClassForm
           fields={
             ElectionsFormSchema
